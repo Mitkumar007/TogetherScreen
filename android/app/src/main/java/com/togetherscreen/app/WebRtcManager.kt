@@ -17,6 +17,7 @@ import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RendererCommon
@@ -59,6 +60,7 @@ class WebRtcManager(
     private var screenCapturer: VideoCapturer? = null
     private var videoSource: VideoSource? = null
     private var localVideoTrack: VideoTrack? = null
+    private var videoTransceiver: RtpTransceiver? = null
     private var videoSender: RtpSender? = null
 
     private var remoteRenderer: SurfaceViewRenderer? = null
@@ -69,6 +71,7 @@ class WebRtcManager(
     private var ignoreOffer: Boolean = false
     private var hasPartner: Boolean = false
     private var isDisposed: Boolean = false
+    private val pendingIceCandidates = mutableListOf<IceCandidate>()
 
     init {
         PeerConnectionFactory.initialize(
@@ -108,7 +111,8 @@ class WebRtcManager(
 
         val iceServers = mutableListOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer()
+            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer()
         )
         if (turnUrl.isNotBlank()) {
             val builder = PeerConnection.IceServer.builder(turnUrl.trim())
@@ -154,28 +158,21 @@ class WebRtcManager(
             override fun onDataChannel(dataChannel: DataChannel) {}
 
             override fun onRenegotiationNeeded() {
-                mainHandler.post {
-                    if (hasPartner && peerConnection != null) {
-                        createAndSendOffer()
-                    }
-                }
+                // Intentionally managed explicitly during session start and track setup
+                // to prevent dual-offer glare between host and joiner.
             }
 
             override fun onAddTrack(receiver: RtpReceiver, mediaStreams: Array<out MediaStream>) {
                 val track = receiver.track()
                 if (track is VideoTrack) {
-                    mainHandler.post {
-                        bindRemoteVideoTrack(track)
-                    }
+                    mainHandler.post { bindRemoteVideoTrack(track) }
                 }
             }
 
             override fun onTrack(transceiver: RtpTransceiver) {
                 val track = transceiver.receiver.track()
                 if (track is VideoTrack) {
-                    mainHandler.post {
-                        bindRemoteVideoTrack(track)
-                    }
+                    mainHandler.post { bindRemoteVideoTrack(track) }
                 }
             }
         })
@@ -192,36 +189,47 @@ class WebRtcManager(
         peerConnection?.addTrack(localAudioTrack, listOf("voice"))
 
         if (isHost) {
+            val init = RtpTransceiver.RtpTransceiverInit(
+                RtpTransceiver.RtpTransceiverDirection.SEND_RECV,
+                listOf("screen")
+            )
+            videoTransceiver = peerConnection?.addTransceiver(
+                MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                init
+            )
+            videoSender = videoTransceiver?.sender
             createAndSendOffer()
         }
     }
 
     private fun bindRemoteVideoTrack(track: VideoTrack) {
+        if (currentRemoteVideoTrack === track) return
         currentRemoteVideoTrack?.let { prev ->
             remoteRenderer?.let { prev.removeSink(it) }
         }
         currentRemoteVideoTrack = track
         track.setEnabled(true)
-        remoteRenderer?.let { track.addSink(it) }
+        remoteRenderer?.let { renderer ->
+            track.addSink(renderer)
+            renderer.requestLayout()
+        }
         listener.onRemoteVideoTrack(track)
     }
 
-    fun clearRemoteVideo() {
-        currentRemoteVideoTrack?.let { prev ->
-            remoteRenderer?.let { prev.removeSink(it) }
-        }
-        currentRemoteVideoTrack = null
+    fun clearRemoteVideoView() {
         remoteRenderer?.clearImage()
-        listener.onRemoteVideoTrack(null)
     }
 
     fun setMicEnabled(enabled: Boolean) {
         localAudioTrack?.setEnabled(enabled)
     }
 
-    fun startScreenShare(permissionData: Intent) {
-        val pc = peerConnection ?: return
-        stopScreenShare(renegotiate = false)
+    fun startScreenShare(permissionData: Intent): Boolean {
+        val pc = peerConnection ?: run {
+            listener.onWebRtcError("Not connected to partner yet")
+            return false
+        }
+        stopScreenShare()
 
         val (captureW, captureH) = computeCaptureDimensions()
         surfaceTextureHelper = SurfaceTextureHelper.create("ScreenCaptureThread", eglBase.eglBaseContext)
@@ -230,7 +238,7 @@ class WebRtcManager(
         val capturer = ScreenCapturerAndroid(permissionData, object : MediaProjection.Callback() {
             override fun onStop() {
                 mainHandler.post {
-                    stopScreenShare(renegotiate = true)
+                    stopScreenShare()
                     listener.onScreenShareStoppedBySystem()
                 }
             }
@@ -239,21 +247,34 @@ class WebRtcManager(
 
         try {
             capturer.initialize(surfaceTextureHelper, context.applicationContext, videoSource?.capturerObserver)
-            capturer.startCapture(captureW, captureH, 24)
+            capturer.startCapture(captureW, captureH, 20)
         } catch (e: Exception) {
-            stopScreenShare(renegotiate = false)
+            stopScreenShare()
             listener.onWebRtcError("Screen capture failed: ${e.message}")
-            return
+            return false
         }
 
         localVideoTrack = factory.createVideoTrack("screen0", videoSource).apply {
             setEnabled(true)
         }
-        videoSender = pc.addTrack(localVideoTrack, listOf("screen"))
-        createAndSendOffer()
+
+        val sender = videoSender
+        if (sender != null) {
+            videoTransceiver?.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+            sender.setTrack(localVideoTrack, false)
+        } else {
+            val init = RtpTransceiver.RtpTransceiverInit(
+                RtpTransceiver.RtpTransceiverDirection.SEND_RECV,
+                listOf("screen")
+            )
+            videoTransceiver = pc.addTransceiver(localVideoTrack, init)
+            videoSender = videoTransceiver?.sender
+            createAndSendOffer()
+        }
+        return true
     }
 
-    fun stopScreenShare(renegotiate: Boolean = true) {
+    fun stopScreenShare() {
         try {
             screenCapturer?.stopCapture()
         } catch (_: Exception) {
@@ -261,13 +282,10 @@ class WebRtcManager(
         screenCapturer?.dispose()
         screenCapturer = null
 
-        videoSender?.let { sender ->
-            try {
-                peerConnection?.removeTrack(sender)
-            } catch (_: Exception) {
-            }
+        try {
+            videoSender?.setTrack(null, false)
+        } catch (_: Exception) {
         }
-        videoSender = null
 
         localVideoTrack?.dispose()
         localVideoTrack = null
@@ -277,10 +295,6 @@ class WebRtcManager(
 
         surfaceTextureHelper?.dispose()
         surfaceTextureHelper = null
-
-        if (renegotiate && peerConnection != null && hasPartner) {
-            createAndSendOffer()
-        }
     }
 
     private fun computeCaptureDimensions(): Pair<Int, Int> {
@@ -294,9 +308,10 @@ class WebRtcManager(
         val maxLongSide = 1280f
         val longSide = maxOf(rawW, rawH).toFloat()
         val scale = if (longSide > maxLongSide) maxLongSide / longSide else 1f
-        val w = ((rawW * scale).roundToInt() / 2) * 2
-        val h = ((rawH * scale).roundToInt() / 2) * 2
-        return w.coerceAtLeast(360) to h.coerceAtLeast(640)
+        // Align to 16px boundaries for hardware MediaCodec encoder compatibility.
+        val w = (((rawW * scale).roundToInt()) / 16) * 16
+        val h = (((rawH * scale).roundToInt()) / 16) * 16
+        return w.coerceAtLeast(368) to h.coerceAtLeast(640)
     }
 
     private fun createAndSendOffer() {
@@ -339,13 +354,28 @@ class WebRtcManager(
         val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, sdpText)
         pc.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
+                flushPendingIceCandidates(pc)
+
+                val existingVideo = pc.transceivers.firstOrNull {
+                    it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+                }
+                if (existingVideo != null) {
+                    existingVideo.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    videoTransceiver = existingVideo
+                    videoSender = existingVideo.sender
+                    val remoteTrack = existingVideo.receiver.track()
+                    if (remoteTrack is VideoTrack) {
+                        mainHandler.post { bindRemoteVideoTrack(remoteTrack) }
+                    }
+                }
+
                 pc.createAnswer(object : SimpleSdpObserver() {
-                    override fun onCreateSuccess(answerSdp: SessionDescription) {
+                    override fun onCreateSuccess(sdp: SessionDescription) {
                         pc.setLocalDescription(object : SimpleSdpObserver() {
                             override fun onSetSuccess() {
                                 val payload = JSONObject().apply {
                                     put("type", "answer")
-                                    put("sdp", answerSdp.description)
+                                    put("sdp", sdp.description)
                                 }
                                 mainHandler.post { listener.onSignalMessage(payload) }
                             }
@@ -353,7 +383,7 @@ class WebRtcManager(
                             override fun onSetFailure(error: String) {
                                 mainHandler.post { listener.onWebRtcError("Answer local SDP failed: $error") }
                             }
-                        }, answerSdp)
+                        }, sdp)
                     }
 
                     override fun onCreateFailure(error: String) {
@@ -373,6 +403,10 @@ class WebRtcManager(
         if (pc.signalingState() != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) return
         val remoteDesc = SessionDescription(SessionDescription.Type.ANSWER, sdpText)
         pc.setRemoteDescription(object : SimpleSdpObserver() {
+            override fun onSetSuccess() {
+                flushPendingIceCandidates(pc)
+            }
+
             override fun onSetFailure(error: String) {
                 mainHandler.post { listener.onWebRtcError("Set remote answer failed: $error") }
             }
@@ -381,15 +415,37 @@ class WebRtcManager(
 
     fun handleRemoteIceCandidate(sdpMid: String, sdpMLineIndex: Int, candidateSdp: String) {
         if (ignoreOffer) return
-        peerConnection?.addIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, candidateSdp))
+        val pc = peerConnection ?: return
+        val candidate = IceCandidate(sdpMid, sdpMLineIndex, candidateSdp)
+        if (pc.remoteDescription == null) {
+            pendingIceCandidates.add(candidate)
+        } else {
+            pc.addIceCandidate(candidate)
+        }
+    }
+
+    private fun flushPendingIceCandidates(pc: PeerConnection) {
+        if (pendingIceCandidates.isEmpty()) return
+        for (candidate in pendingIceCandidates) {
+            pc.addIceCandidate(candidate)
+        }
+        pendingIceCandidates.clear()
     }
 
     fun closeSession() {
         hasPartner = false
         makingOffer = false
         ignoreOffer = false
-        stopScreenShare(renegotiate = false)
-        clearRemoteVideo()
+        pendingIceCandidates.clear()
+        stopScreenShare()
+
+        currentRemoteVideoTrack?.let { prev ->
+            remoteRenderer?.let { prev.removeSink(it) }
+        }
+        currentRemoteVideoTrack = null
+        remoteRenderer?.clearImage()
+        videoSender = null
+        videoTransceiver = null
 
         localAudioTrack?.dispose()
         localAudioTrack = null

@@ -43,6 +43,8 @@ class ScreenShareService : Service() {
             ACTION_START_SCREEN_SHARE -> {
                 promoteForeground(includeMediaProjection = true, statusText = "Sharing your screen with partner")
                 showOverlayIfPermitted()
+                onForegroundProjectionReady?.invoke()
+                onForegroundProjectionReady = null
             }
             ACTION_STOP_SCREEN_SHARE -> {
                 removeOverlays()
@@ -236,5 +238,8 @@ class ScreenShareService : Service() {
 
         @Volatile
         var onStopOrClearListener: OverlayActionListener? = null
+
+        @Volatile
+        var onForegroundProjectionReady: (() -> Unit)? = null
     }
 }

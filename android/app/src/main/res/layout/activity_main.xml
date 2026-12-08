@@ -364,7 +364,7 @@
                 android:id="@+id/remoteVideoView"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:visibility="gone" />
+                android:visibility="invisible" />
 
             <com.togetherscreen.app.TeachingOverlayView
                 android:id="@+id/teachingCanvas"
@@ -403,44 +403,68 @@
                     android:textSize="14sp" />
             </LinearLayout>
 
-            <!-- Local Sharing Card -->
-            <LinearLayout
+            <!-- Local Sharing Card (also serves as PiP pointer preview) -->
+            <FrameLayout
                 android:id="@+id/localSharingCard"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:padding="28dp"
+                android:layout_height="match_parent"
+                android:background="#0B1324"
                 android:visibility="gone">
 
-                <TextView
-                    android:layout_width="wrap_content"
+                <LinearLayout
+                    android:id="@+id/localSharingContent"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="Sharing Your Screen"
-                    android:textColor="@color/accent_green"
-                    android:textSize="22sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
+                    android:layout_gravity="center"
                     android:gravity="center"
-                    android:text="Press the Home button and open any app (Settings, WhatsApp, etc.). Your partner sees your screen live and can draw or tap to guide you!"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="14sp" />
+                    android:orientation="vertical"
+                    android:padding="24dp">
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnEnableOverlayBanner"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:text="Enable Floating Pointer Over Apps"
-                    android:textAllCaps="false"
-                    android:visibility="gone" />
-            </LinearLayout>
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Sharing Your Screen"
+                        android:textColor="@color/accent_green"
+                        android:textSize="22sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvLocalSharingHint"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center"
+                        android:text="Open any app (Settings, WhatsApp, etc.). Your partner sees your screen live. Use Mini Window (PiP) to see their tap markers in a corner!"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="13sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnEnterPip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:text="Open Mini Pointer Window (PiP)"
+                        android:textAllCaps="false"
+                        app:cornerRadius="12dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnEnableOverlayBanner"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="Optional: Unlock Full-Screen Overlay"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- Renders partner's tap rings & drawings inside the app / PiP mini window -->
+                <com.togetherscreen.app.TeachingOverlayView
+                    android:id="@+id/localPipCanvas"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+            </FrameLayout>
 
             <!-- Drawing Mini Toolbar (visible when watching partner's screen) -->
             <LinearLayout
