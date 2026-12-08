@@ -30,6 +30,7 @@ import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoCapturer
+import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
@@ -65,6 +66,7 @@ class WebRtcManager(
 
     private var remoteRenderer: SurfaceViewRenderer? = null
     private var currentRemoteVideoTrack: VideoTrack? = null
+    private var relayVideoSink: VideoSink? = null
 
     private var isPolite: Boolean = false
     private var makingOffer: Boolean = false
@@ -224,6 +226,23 @@ class WebRtcManager(
         localAudioTrack?.setEnabled(enabled)
     }
 
+    fun setRelayVideoSink(sink: VideoSink?) {
+        val prev = relayVideoSink
+        if (prev != null) {
+            try {
+                localVideoTrack?.removeSink(prev)
+            } catch (_: Exception) {
+            }
+        }
+        relayVideoSink = sink
+        if (sink != null) {
+            try {
+                localVideoTrack?.addSink(sink)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun startScreenShare(permissionData: Intent): Boolean {
         val pc = peerConnection ?: run {
             listener.onWebRtcError("Not connected to partner yet")
@@ -256,6 +275,7 @@ class WebRtcManager(
 
         localVideoTrack = factory.createVideoTrack("screen0", videoSource).apply {
             setEnabled(true)
+            relayVideoSink?.let { addSink(it) }
         }
 
         val sender = videoSender
@@ -287,6 +307,12 @@ class WebRtcManager(
         } catch (_: Exception) {
         }
 
+        relayVideoSink?.let { sink ->
+            try {
+                localVideoTrack?.removeSink(sink)
+            } catch (_: Exception) {
+            }
+        }
         localVideoTrack?.dispose()
         localVideoTrack = null
 

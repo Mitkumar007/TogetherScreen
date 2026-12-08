@@ -12,6 +12,7 @@ const RELAY_TYPES = new Set([
   "tap-pulse",
   "clear-drawings",
   "chat-note",
+  "relay-mode",
 ]);
 
 function generateRoomCode(rooms) {
@@ -109,7 +110,21 @@ function createSignalingServer(options = {}) {
       ws.isAlive = true;
     });
 
-    ws.on("message", (raw) => {
+    ws.on("message", (raw, isBinary) => {
+      if (isBinary) {
+        const { roomCode } = ws.meta;
+        if (!roomCode) return;
+        const room = rooms.get(roomCode);
+        if (!room) return;
+
+        for (const [otherId, peer] of room.entries()) {
+          if (otherId !== peerId && peer.ws.readyState === WebSocket.OPEN) {
+            peer.ws.send(raw, { binary: true });
+          }
+        }
+        return;
+      }
+
       let msg;
       try {
         msg = JSON.parse(raw.toString("utf8"));

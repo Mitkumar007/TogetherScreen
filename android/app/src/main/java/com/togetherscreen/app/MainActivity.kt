@@ -8,12 +8,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Rational
 import android.view.View
@@ -29,7 +32,9 @@ import org.json.JSONObject
 import org.webrtc.PeerConnection
 import org.webrtc.RendererCommon
 import org.webrtc.VideoTrack
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity(),
     SignalingClient.Listener,
@@ -43,6 +48,13 @@ class MainActivity : AppCompatActivity(),
     private lateinit var signaling: SignalingClient
     private lateinit var webRtc: WebRtcManager
     private lateinit var audioManager: AudioManager
+    private lateinit var relayVideoHelper: RelayVideoHelper
+    private lateinit var relayAudioBridge: RelayAudioBridge
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val relayDecodeExecutor = Executors.newSingleThreadExecutor()
+    private val relayDecodeBusy = AtomicBoolean(false)
+    private var lastRelayBitmap: Bitmap? = null
 
     private var pendingAction = PendingAction.NONE
     private var pendingJoinCode = ""
@@ -52,11 +64,19 @@ class MainActivity : AppCompatActivity(),
     private var isPartnerConnected = false
     private var isLocalSharing = false
     private var isRemoteSharing = false
+    private var isRelayActive = false
+    private var hasReceivedRelayVideo = false
     private var isMicEnabled = true
     private var isSpeakerOn = true
     private var isSettingsExpanded = false
     private var isInPip = false
     private var toneGenerator: ToneGenerator? = null
+
+    private val iceFallbackRunnable = Runnable {
+        if (isPartnerConnected && !isRelayActive) {
+            activateCloudRelay(notifyPartner = true)
+        }
+    }
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(45, TimeUnit.SECONDS)
@@ -94,6 +114,11 @@ class MainActivity : AppCompatActivity(),
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         signaling = SignalingClient(this)
         webRtc = WebRtcManager(this, this)
+        relayVideoHelper = RelayVideoHelper(
+            queuedBytesProvider = { signaling.queuedBytes() },
+            sendBinary = { packet -> signaling.sendBinary(packet) }
+        )
+        relayAudioBridge = RelayAudioBridge { packet -> signaling.sendBinary(packet) }
         ScreenShareService.onStopOrClearListener = this
 
         try {
@@ -106,6 +131,7 @@ class MainActivity : AppCompatActivity(),
                 runOnUiThread {
                     if (!isLocalSharing && isPartnerConnected) {
                         isRemoteSharing = true
+                        hasReceivedRelayVideo = false
                         updateStageUi()
                     }
                 }
@@ -226,7 +252,8 @@ class MainActivity : AppCompatActivity(),
 
         binding.btnToggleMic.setOnClickListener {
             isMicEnabled = !isMicEnabled
-            webRtc.setMicEnabled(isMicEnabled)
+            webRtc.setMicEnabled(isMicEnabled && !isRelayActive)
+            relayAudioBridge.micEnabled = isMicEnabled
             updateAudioButtons()
         }
 
@@ -247,6 +274,46 @@ class MainActivity : AppCompatActivity(),
         binding.btnLeaveRoom.setOnClickListener {
             leaveSession()
         }
+    }
+
+    private fun activateCloudRelay(notifyPartner: Boolean) {
+        if (isRelayActive) return
+        mainHandler.removeCallbacks(iceFallbackRunnable)
+        isRelayActive = true
+        webRtc.setMicEnabled(false)
+        webRtc.setRelayVideoSink(relayVideoHelper)
+        relayVideoHelper.enabled = true
+        relayAudioBridge.micEnabled = isMicEnabled
+        relayAudioBridge.start()
+
+        if (notifyPartner) {
+            signaling.send(JSONObject().apply {
+                put("type", "relay-mode")
+                put("active", true)
+            })
+        }
+
+        if (isPartnerConnected) {
+            binding.tvSessionStatus.text = "$partnerName • Live (Cloud Relay)"
+        }
+        updateStageUi()
+    }
+
+    private fun deactivateCloudRelay() {
+        mainHandler.removeCallbacks(iceFallbackRunnable)
+        if (!isRelayActive) return
+        isRelayActive = false
+        hasReceivedRelayVideo = false
+        relayVideoHelper.enabled = false
+        webRtc.setRelayVideoSink(null)
+        relayAudioBridge.stop()
+        webRtc.setMicEnabled(isMicEnabled)
+        clearRelayImage()
+    }
+
+    private fun clearRelayImage() {
+        binding.relayVideoView.setImageDrawable(null)
+        lastRelayBitmap = null
     }
 
     private fun showOverlayPermissionGuide() {
@@ -419,15 +486,20 @@ class MainActivity : AppCompatActivity(),
     }
 
     private fun beginLocalScreenShare(permissionData: Intent) {
-        // On Android 14+, MediaProjection MUST start only AFTER startForeground(MEDIA_PROJECTION) runs.
         ScreenShareService.onForegroundProjectionReady = {
             val started = webRtc.startScreenShare(permissionData)
             if (started) {
                 isLocalSharing = true
                 isRemoteSharing = false
+                hasReceivedRelayVideo = false
                 webRtc.clearRemoteVideoView()
+                clearRelayImage()
                 binding.teachingCanvas.clearAll()
                 binding.localPipCanvas.clearAll()
+                if (isRelayActive) {
+                    webRtc.setRelayVideoSink(relayVideoHelper)
+                    relayVideoHelper.enabled = true
+                }
                 signaling.send(JSONObject().apply {
                     put("type", "share-state")
                     put("sharing", true)
@@ -467,6 +539,7 @@ class MainActivity : AppCompatActivity(),
 
     private fun leaveSession() {
         stopLocalScreenShare()
+        deactivateCloudRelay()
         signaling.sendLeaveRoom()
         signaling.disconnect()
         webRtc.closeSession()
@@ -481,6 +554,7 @@ class MainActivity : AppCompatActivity(),
         isPartnerConnected = false
         isLocalSharing = false
         isRemoteSharing = false
+        hasReceivedRelayVideo = false
         pendingAction = PendingAction.NONE
         showLobbyView()
         setLobbyStatus("Left the room.")
@@ -515,6 +589,7 @@ class MainActivity : AppCompatActivity(),
         when {
             isLocalSharing -> {
                 binding.remoteVideoView.visibility = View.INVISIBLE
+                binding.relayVideoView.visibility = View.GONE
                 binding.teachingCanvas.visibility = View.GONE
                 binding.teachingCanvas.interactionEnabled = false
                 binding.drawToolbar.visibility = View.GONE
@@ -525,8 +600,10 @@ class MainActivity : AppCompatActivity(),
                     if (Settings.canDrawOverlays(this)) View.GONE else View.VISIBLE
             }
             isRemoteSharing -> {
-                binding.remoteVideoView.visibility = View.VISIBLE
-                binding.remoteVideoView.requestLayout()
+                val showRelayImg = isRelayActive || hasReceivedRelayVideo
+                binding.remoteVideoView.visibility = if (showRelayImg) View.INVISIBLE else View.VISIBLE
+                binding.relayVideoView.visibility = if (showRelayImg) View.VISIBLE else View.GONE
+                if (!showRelayImg) binding.remoteVideoView.requestLayout()
                 binding.teachingCanvas.visibility = View.VISIBLE
                 binding.teachingCanvas.interactionEnabled = !isInPip
                 binding.drawToolbar.visibility = if (isInPip) View.GONE else View.VISIBLE
@@ -535,6 +612,7 @@ class MainActivity : AppCompatActivity(),
             }
             else -> {
                 binding.remoteVideoView.visibility = View.INVISIBLE
+                binding.relayVideoView.visibility = View.GONE
                 binding.teachingCanvas.visibility = View.GONE
                 binding.teachingCanvas.interactionEnabled = false
                 binding.drawToolbar.visibility = View.GONE
@@ -602,7 +680,7 @@ class MainActivity : AppCompatActivity(),
                 partnerName = json.optString("partnerName", "Partner").ifBlank { "Partner" }
                 isHost = false
                 isPartnerConnected = true
-                binding.tvSessionStatus.text = "Connected with $partnerName"
+                binding.tvSessionStatus.text = "$partnerName • Connecting media..."
                 showSessionView()
                 startForegroundCallService()
                 applyAudioRouting()
@@ -612,11 +690,13 @@ class MainActivity : AppCompatActivity(),
                     turnUser = prefs.turnUser,
                     turnPass = prefs.turnPass
                 )
+                mainHandler.removeCallbacks(iceFallbackRunnable)
+                mainHandler.postDelayed(iceFallbackRunnable, 7000)
             }
             "peer-joined" -> {
                 partnerName = json.optString("partnerName", "Partner").ifBlank { "Partner" }
                 isPartnerConnected = true
-                binding.tvSessionStatus.text = "Connected with $partnerName"
+                binding.tvSessionStatus.text = "$partnerName • Connecting media..."
                 applyAudioRouting()
                 webRtc.startSession(
                     isHost = true,
@@ -624,12 +704,16 @@ class MainActivity : AppCompatActivity(),
                     turnUser = prefs.turnUser,
                     turnPass = prefs.turnPass
                 )
+                mainHandler.removeCallbacks(iceFallbackRunnable)
+                mainHandler.postDelayed(iceFallbackRunnable, 7000)
                 updateStageUi()
             }
             "peer-left" -> {
                 isPartnerConnected = false
                 isRemoteSharing = false
+                hasReceivedRelayVideo = false
                 stopLocalScreenShare()
+                deactivateCloudRelay()
                 webRtc.closeSession()
                 binding.tvSessionStatus.text = "$partnerName left the room"
                 updateStageUi()
@@ -647,6 +731,11 @@ class MainActivity : AppCompatActivity(),
                     json.optString("candidate")
                 )
             }
+            "relay-mode" -> {
+                if (json.optBoolean("active", false)) {
+                    activateCloudRelay(notifyPartner = false)
+                }
+            }
             "share-state" -> {
                 val sharing = json.optBoolean("sharing", false)
                 if (sharing) {
@@ -659,10 +748,16 @@ class MainActivity : AppCompatActivity(),
                     binding.tvSessionStatus.text = "Viewing $partnerName's screen"
                 } else {
                     isRemoteSharing = false
+                    hasReceivedRelayVideo = false
                     webRtc.clearRemoteVideoView()
+                    clearRelayImage()
                     binding.teachingCanvas.clearAll()
                     binding.localPipCanvas.clearAll()
-                    binding.tvSessionStatus.text = "Connected with $partnerName"
+                    binding.tvSessionStatus.text = if (isRelayActive) {
+                        "$partnerName • Live (Cloud Relay)"
+                    } else {
+                        "Connected with $partnerName"
+                    }
                 }
                 updateStageUi()
             }
@@ -706,6 +801,44 @@ class MainActivity : AppCompatActivity(),
         }
     }
 
+    override fun onBinaryMessage(bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        when (bytes[0]) {
+            RelayVideoHelper.FRAME_TYPE_VIDEO -> {
+                if (!relayDecodeBusy.compareAndSet(false, true)) return
+                relayDecodeExecutor.execute {
+                    try {
+                        val bmp = RelayVideoHelper.decodeFrame(bytes) ?: return@execute
+                        mainHandler.post {
+                            if (isLocalSharing || !isPartnerConnected) {
+                                return@post
+                            }
+                            if (!isRelayActive) {
+                                activateCloudRelay(notifyPartner = false)
+                            }
+                            lastRelayBitmap = bmp
+                            binding.relayVideoView.setImageBitmap(bmp)
+                            binding.teachingCanvas.setRemoteVideoSize(bmp.width, bmp.height)
+                            hasReceivedRelayVideo = true
+                            if (!isRemoteSharing) {
+                                isRemoteSharing = true
+                            }
+                            updateStageUi()
+                        }
+                    } finally {
+                        relayDecodeBusy.set(false)
+                    }
+                }
+            }
+            RelayAudioBridge.FRAME_TYPE_AUDIO -> {
+                if (!isRelayActive && isPartnerConnected) {
+                    mainHandler.post { activateCloudRelay(notifyPartner = false) }
+                }
+                relayAudioBridge.feedIncomingAudio(bytes)
+            }
+        }
+    }
+
     // --- WebRtcManager.Listener ---
 
     override fun onSignalMessage(json: JSONObject) {
@@ -713,21 +846,40 @@ class MainActivity : AppCompatActivity(),
     }
 
     override fun onIceConnectionStateChanged(state: PeerConnection.IceConnectionState) {
-        val statusSuffix = when (state) {
+        when (state) {
             PeerConnection.IceConnectionState.CONNECTED,
-            PeerConnection.IceConnectionState.COMPLETED -> "Live"
-            PeerConnection.IceConnectionState.CHECKING -> "Connecting video..."
-            PeerConnection.IceConnectionState.DISCONNECTED -> "Reconnecting..."
-            PeerConnection.IceConnectionState.FAILED -> "Network blocked (add TURN in Settings)"
-            else -> null
-        }
-        if (statusSuffix != null && isPartnerConnected) {
-            binding.tvSessionStatus.text = "$partnerName • $statusSuffix"
+            PeerConnection.IceConnectionState.COMPLETED -> {
+                mainHandler.removeCallbacks(iceFallbackRunnable)
+                if (isRelayActive) {
+                    deactivateCloudRelay()
+                    updateStageUi()
+                }
+                if (isPartnerConnected) {
+                    binding.tvSessionStatus.text = "$partnerName • Live (Direct)"
+                }
+            }
+            PeerConnection.IceConnectionState.CHECKING -> {
+                if (isPartnerConnected && !isRelayActive) {
+                    binding.tvSessionStatus.text = "$partnerName • Connecting video..."
+                }
+            }
+            PeerConnection.IceConnectionState.FAILED -> {
+                if (isPartnerConnected && !isRelayActive) {
+                    activateCloudRelay(notifyPartner = true)
+                }
+            }
+            PeerConnection.IceConnectionState.DISCONNECTED -> {
+                if (isPartnerConnected && !isRelayActive) {
+                    binding.tvSessionStatus.text = "$partnerName • Switching to Cloud Relay..."
+                    mainHandler.postDelayed(iceFallbackRunnable, 2500)
+                }
+            }
+            else -> {}
         }
     }
 
     override fun onRemoteVideoTrack(track: VideoTrack?) {
-        // Keep stage driven by share-state & onFirstFrameRendered so blank video tracks don't flash black
+        // Stage transitions on share-state and onFirstFrameRendered
     }
 
     override fun onScreenShareStoppedBySystem() {
@@ -764,8 +916,13 @@ class MainActivity : AppCompatActivity(),
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(iceFallbackRunnable)
         ScreenShareService.onStopOrClearListener = null
         ScreenShareService.onForegroundProjectionReady = null
+        relayVideoHelper.shutdown()
+        relayAudioBridge.stop()
+        relayDecodeExecutor.shutdownNow()
+        clearRelayImage()
         toneGenerator?.release()
         toneGenerator = null
         signaling.disconnect()

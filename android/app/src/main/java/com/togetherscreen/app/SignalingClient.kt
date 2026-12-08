@@ -7,6 +7,8 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -17,6 +19,7 @@ class SignalingClient(private val listener: Listener) {
         fun onDisconnected(reason: String)
         fun onConnectionError(message: String)
         fun onMessage(json: JSONObject)
+        fun onBinaryMessage(bytes: ByteArray)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -56,6 +59,10 @@ class SignalingClient(private val listener: Listener) {
                 }
             }
 
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                listener.onBinaryMessage(bytes.toByteArray())
+            }
+
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
             }
@@ -80,6 +87,14 @@ class SignalingClient(private val listener: Listener) {
 
     fun send(json: JSONObject): Boolean {
         return webSocket?.send(json.toString()) == true
+    }
+
+    fun sendBinary(bytes: ByteArray): Boolean {
+        return webSocket?.send(bytes.toByteString()) == true
+    }
+
+    fun queuedBytes(): Long {
+        return webSocket?.queueSize() ?: 0L
     }
 
     fun sendCreateRoom(name: String) {

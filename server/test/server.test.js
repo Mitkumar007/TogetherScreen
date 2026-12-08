@@ -9,7 +9,8 @@ function connectClient(port) {
     const queue = [];
     const waiters = [];
 
-    ws.on("message", (raw) => {
+    ws.on("message", (raw, isBinary) => {
+      if (isBinary) return;
       const parsed = JSON.parse(raw.toString("utf8"));
       if (waiters.length > 0) {
         const next = waiters.shift();
@@ -108,6 +109,41 @@ test("invalid room code returns friendly error", async () => {
     assert.equal(err.code, "ROOM_NOT_FOUND");
   } finally {
     client.close();
+    await ctx.close();
+  }
+});
+
+test("relays binary media frames between room peers in cloud relay mode", async () => {
+  const ctx = createSignalingServer({ heartbeatIntervalMs: 60000 });
+  await new Promise((resolve) => ctx.server.listen(0, "127.0.0.1", resolve));
+  const { port } = ctx.server.address();
+
+  const peerA = await connectClient(port);
+  const peerB = await connectClient(port);
+
+  try {
+    peerA.send(JSON.stringify({ type: "create-room" }));
+    const created = await peerA.nextMessage();
+
+    peerB.send(JSON.stringify({ type: "join-room", roomCode: created.roomCode }));
+    await peerB.nextMessage();
+    await peerA.nextMessage();
+
+    const receivedBinary = new Promise((resolve) => {
+      peerB.once("message", (data, isBinary) => {
+        resolve({ data: Buffer.from(data), isBinary });
+      });
+    });
+
+    const samplePayload = Buffer.from([0x01, 0x00, 0xff, 0xd8, 0xff, 0xd9]);
+    peerA.send(samplePayload, { binary: true });
+
+    const res = await receivedBinary;
+    assert.equal(res.isBinary, true);
+    assert.deepEqual(res.data, samplePayload);
+  } finally {
+    peerA.close();
+    peerB.close();
     await ctx.close();
   }
 });

@@ -366,6 +366,14 @@
                 android:layout_height="match_parent"
                 android:visibility="invisible" />
 
+            <ImageView
+                android:id="@+id/relayVideoView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="Shared screen"
+                android:scaleType="fitCenter"
+                android:visibility="gone" />
+
             <com.togetherscreen.app.TeachingOverlayView
                 android:id="@+id/teachingCanvas"
                 android:layout_width="match_parent"
