@@ -1,0 +1,17 @@
+{
+  "name": "togetherscreen-signaling",
+  "version": "1.0.0",
+  "description": "Lightweight WebRTC signaling server for TogetherScreen mobile teaching app",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/server.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

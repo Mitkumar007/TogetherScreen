@@ -1,0 +1,12 @@
+# Node.js signaling server
+server/node_modules/
+npm-debug.log*
+
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/**/build/
+android/.idea/
+*.iml
+.DS_Store
+Thumbs.db
