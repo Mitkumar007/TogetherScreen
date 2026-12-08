@@ -13,21 +13,14 @@ TogetherScreen is a private, two-person Android screen-sharing and voice-teachin
 
 ---
 
-## 1. Run or Deploy the Signaling Server
+## 1. Live Signaling Server
 
-WebRTC needs a tiny signaling server so both phones can find each other by 6-digit room code.
+The app is pre-configured to connect automatically to your deployed Render signaling server:
+- `wss://togetherscreen-signaling.onrender.com` (health check: `https://togetherscreen-signaling.onrender.com/health`)
 
-### Option A: Free Internet Hosting (Render.com)
-1. Push this `TogetherScreen` folder to a GitHub repository.
-2. On [Render](https://render.com), choose **New → Blueprint** (it will auto-detect `render.yaml`), or **New → Web Service** with root directory `server`, build command `npm install`, start command `npm start`.
-3. Once deployed, copy your URL (e.g. `https://togetherscreen-signaling.onrender.com`).
-4. In the **TogetherScreen** Android app, open **Server & Network Settings** and enter:
-   ```
-   wss://togetherscreen-signaling.onrender.com
-   ```
-   Tap **Save & Test Server**.
+No URL setup is required in the app! (Note: On Render's free plan, the server may sleep after 15 minutes of inactivity and take ~20–30 seconds to wake up on the first connection.)
 
-### Option B: Local / Same Wi-Fi (or Quick Tunnel)
+### Running Locally Instead (Optional)
 ```bash
 cd server
 npm install

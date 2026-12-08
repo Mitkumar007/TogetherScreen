@@ -10,7 +10,14 @@ class Prefs(context: Context) {
         set(value) = prefs.edit().putString("user_name", value.trim().ifEmpty { "Partner" }).apply()
 
     var serverUrl: String
-        get() = prefs.getString("server_url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
+        get() {
+            val saved = prefs.getString("server_url", null)
+            return if (saved.isNullOrBlank() || saved == LEGACY_DEFAULT_URL) {
+                DEFAULT_SERVER_URL
+            } else {
+                saved
+            }
+        }
         set(value) = prefs.edit().putString("server_url", value.trim().ifEmpty { DEFAULT_SERVER_URL }).apply()
 
     var turnUrl: String
@@ -26,6 +33,7 @@ class Prefs(context: Context) {
         set(value) = prefs.edit().putString("turn_pass", value).apply()
 
     companion object {
-        const val DEFAULT_SERVER_URL = "ws://10.0.2.2:8080"
+        private const val LEGACY_DEFAULT_URL = "ws://10.0.2.2:8080"
+        const val DEFAULT_SERVER_URL = "wss://togetherscreen-signaling.onrender.com"
     }
 }

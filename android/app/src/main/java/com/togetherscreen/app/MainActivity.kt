@@ -52,8 +52,8 @@ class MainActivity : AppCompatActivity(),
     private var isSettingsExpanded = false
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
     private val permissionLauncher = registerForActivityResult(
@@ -274,7 +274,7 @@ class MainActivity : AppCompatActivity(),
     }
 
     private fun proceedAfterPermissions() {
-        setLobbyStatus("Connecting to server...")
+        setLobbyStatus("Connecting to server (may take ~30s on first wake-up)...")
         binding.btnCreateRoom.isEnabled = false
         binding.btnJoinRoom.isEnabled = false
         signaling.connect(prefs.serverUrl)
